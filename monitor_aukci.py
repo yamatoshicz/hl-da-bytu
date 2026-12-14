@@ -3,6 +3,8 @@ import re
 import json
 import time
 import smtplib
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from pathlib import Path
@@ -17,22 +19,26 @@ LIST_URL = f"{BASE_URL}/vsechna-mesta"
 STATE_FILE = Path("seen_auctions.json")
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-GMAIL_USER = os.environ["GMAIL_USER"]              # Váš e-mail (např. jmeno@gmail.com)
-GMAIL_APP_PASSWORD = os.environ["GMAIL_APP_PASSWORD"]  # 16místné heslo aplikace
+GMAIL_USER = os.environ["GMAIL_USER"]
+GMAIL_APP_PASSWORD = os.environ["GMAIL_APP_PASSWORD"]
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 
 # --- DATOVÝ MODEL PRO LLM EXTRAKCI ---
 class AuctionAnalysis(BaseModel):
-    je_pronajem_bytu_praha: bool = Field(
-        description="True pouze pokud jde o pronájem bytu v Praze (nikoli prodej, nebytové prostory, garáž nebo jiné město)."
+    je_aktualni_pronajem_bytu_praha: bool = Field(
+        description=(
+            "True POUZE tehdy, pokud: 1) jde o pronájem bytu v Praze, "
+            "2) aukce není ukončená/proběhlá, a 3) termín pro podání přihlášek nebo konání aukce "
+            "je v budoucnosti (po dnešním datu). Pokud je uzávěrka přihlášek v minulosti, vrať False."
+        )
     )
     mestska_cast: str | None = Field(description="Např. Praha 2, Praha 5, Magistrát hl. m. Prahy")
     adresa: str | None = Field(description="Ulice a číslo popisné/orientační")
     dispozice_a_plocha: str | None = Field(description="Např. 2+kk, 55 m²")
     vyvolavaci_najemne: str | None = Field(description="Např. 11 800 Kč/měsíc + poplatky")
-    uzaverka_prihlasek: str | None = Field(description="Datum a čas uzávěrky přihlášek nebo začátku aukce")
+    uzaverka_prihlasek: str | None = Field(description="Datum a čas uzávěrky přihlášek a termín aukce")
     shrnuti_podminek: str | None = Field(description="Klíčové podmínky (kauce, bezdlužnost, prohlídky) v jedné větě")
 
 
@@ -106,10 +112,17 @@ def fetch_auction_links_and_texts() -> list[dict]:
 
 # --- ANALÝZA POMOCÍ GEMINI ---
 def analyze_with_gemini(text: str) -> AuctionAnalysis:
+    dnes = datetime.now(ZoneInfo("Europe/Prague")).strftime("%d. %m. %Y %H:%M")
+
     prompt = (
+        f"Dnešní přesné datum a čas je: {dnes}.\n\n"
         "Analyzuj následující text z aukčního portálu Městský majetek. "
-        "Rozhodni, zda jde o aktivní elektronickou aukci na PRONÁJEM BYTU v Praze "
-        "(ignoruj ukončené aukce z historie, prodeje nemovitostí, nebytové prostory a mimopražské obce).\n\n"
+        "Rozhodni, zda jde o NADCHÁZEJÍCÍ, stále otevřenou aukci na PRONÁJEM BYTU v Praze.\n"
+        "Přísná pravidla pro zamítnutí (vrať je_aktualni_pronajem_bytu_praha = False):\n"
+        "1. Termín uzávěrky přihlášek nebo konání aukce už uplynul (je starší než dnešní datum).\n"
+        "2. U aukce je uvedeno, že je ukončená, uzavřená, proběhla nebo zrušená.\n"
+        "3. Nejde o pronájem bytu (např. prodej nemovitosti, nebytový prostor, garáž, pozemek).\n"
+        "4. Nemovitost není v Praze.\n\n"
         f"TEXT STRÁNKY:\n{text}"
     )
 
@@ -132,7 +145,7 @@ def send_gmail_notification(item: dict, data: AuctionAnalysis) -> None:
     html_body = f"""
     <html>
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #222;">
-        <h2>Nová aukce městského bytu ({data.mestska_cast or 'Praha'})</h2>
+        <h2>Nová nadcházející aukce městského bytu ({data.mestska_cast or 'Praha'})</h2>
         <table style="border-collapse: collapse; width: 100%; max-width: 600px;">
           <tr><td style="padding: 6px; font-weight: bold;">📍 Adresa:</td><td style="padding: 6px;">{data.adresa or 'neuvedeno'}</td></tr>
           <tr><td style="padding: 6px; font-weight: bold;">📐 Dispozice:</td><td style="padding: 6px;">{data.dispozice_a_plocha or 'neuvedeno'}</td></tr>
@@ -152,7 +165,7 @@ def send_gmail_notification(item: dict, data: AuctionAnalysis) -> None:
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = GMAIL_USER
-    msg["To"] = GMAIL_USER  # Pošle e-mail sám sobě
+    msg["To"] = GMAIL_USER
     msg.attach(MIMEText(html_body, "html", "utf-8"))
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
@@ -172,11 +185,11 @@ def main():
     for item in new_items:
         try:
             analysis = analyze_with_gemini(item["text"])
-            if analysis.je_pronajem_bytu_praha:
-                print(f"✅ Shoda! Odesílám e-mail: {item['url']}")
+            if analysis.je_aktualni_pronajem_bytu_praha:
+                print(f"✅ Shoda (nadcházející byt v Praze)! Odesílám e-mail: {item['url']}")
                 send_gmail_notification(item, analysis)
             else:
-                print(f"⏭️ Přeskakuji (není pronájem bytu v Praze): {item['url']}")
+                print(f"⏭️ Přeskakuji (ukončená aukce nebo jiný typ): {item['url']}")
 
             seen.add(item["id"])
             save_seen(seen)
