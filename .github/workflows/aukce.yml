@@ -1,0 +1,41 @@
+name: Monitoring městských bytů Praha
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-auctions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stažení repozitáře
+        uses: actions/checkout@v4
+
+      - name: Nastavení Pythonu
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalace knihoven a prohlížeče
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: Spuštění monitoringu
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: python monitor_aukci.py
+
+      - name: Uložení historie zpracovaných aukcí
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add seen_auctions.json
+          git diff --staged --quiet || git commit -m "Aktualizace zpracovaných aukcí"
+          git push
