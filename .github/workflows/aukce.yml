@@ -32,7 +32,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
         run: python monitor_aukci.py
 
-     - name: Uložení historie zpracovaných aukcí
+      - name: Uložení historie zpracovaných aukcí
         run: |
           if [ -f seen_auctions.json ]; then
             git config user.name "github-actions[bot]"
